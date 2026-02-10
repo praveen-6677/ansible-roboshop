@@ -1,0 +1,93 @@
+- name: Catalogue Service
+  hosts: catalogue
+  become: yes
+
+  vars:
+    mongodb_host: 172.31.16.246
+
+  tasks:
+    - name: Install NodeJS
+      ansible.builtin.yum:
+        name: nodejs
+        state: present
+
+    - name: Create application user
+      ansible.builtin.user:
+        name: roboshop
+        state: present
+        create_home: yes
+
+    - name: Remove old app directory
+      ansible.builtin.file:
+        path: /app
+        state: absent
+
+    - name: Create app directory
+      ansible.builtin.file:
+        path: /app
+        state: directory
+
+    - name: Download catalogue service code
+      ansible.builtin.get_url:
+        url: https://roboshop-builds.s3.amazonaws.com/catalogue.zip
+        dest: /tmp/catalogue.zip
+
+    # - name: Install unzip
+    #   ansible.builtin.apt:
+    #     name: unzip
+    #     state: present
+    #     update_cache: yes
+
+    - name: Extract catalogue service code
+      ansible.builtin.unarchive:
+        src: /tmp/catalogue.zip
+        dest: /app
+        remote_src: yes
+
+    - name: Install catalogue service dependencies
+      ansible.builtin.command: npm install
+      args:
+        chdir: /app
+        creates: /app/node_modules
+
+    # ---------------- Systemd Service ----------------
+    - name: Configure systemd file
+      ansible.builtin.copy:
+        src: catalogue.service
+        dest: /etc/systemd/system/catalogue.service
+        mode: "0644"
+
+    - name: Reload systemd and start catalogue service
+      ansible.builtin.systemd:
+        name: catalogue
+        daemon_reload: yes
+        state: restarted
+        enabled: yes
+
+    # ---------------- MongoDB Client ----------------
+    - name: copy mongoddb repo file
+      ansible.builtin.copy:
+        src: mongod.repo
+        dest: /etc/yum.repos.d/mongo.repo
+
+    - name: Install MongoDB client
+      ansible.builtin.yum:
+        name: mongodb-org
+        state: present
+
+    - name: Ensure NodeJS listens on all interfaces
+      ansible.builtin.replace:
+        path: /app/server.js
+        regexp: 'app.listen\(8080\)'
+        replace: 'app.listen(8080, "0.0.0.0")'
+
+    # ---------------- Load Catalogue Data ----------------
+    - name: Get categories count
+      ansible.builtin.shell: mongosh --host {{ mongodb_host }} --quiet --eval 'db = db.getSiblingDB("catalogue"); db.products.count()'
+      register: product_count
+
+    - name: Load catalogue data if empty
+      ansible.builtin.shell: mongosh --host {{ mongodb_host }} < schema/catalogue.js
+      args:
+        chdir: /app
+      when: product_count.stdout|int == 0
